@@ -196,7 +196,7 @@ pub struct HostSnapshot {
     pub cpu_history: Vec<u16>,
     pub ram_history: Vec<u16>,
     pub storage_history: Vec<u16>,
-    pub net_history: Vec<u16>,
+    pub net_history: Vec<f64>,
     pub net_rx_bytes_per_sec: Option<f64>,
     pub net_tx_bytes_per_sec: Option<f64>,
     pub net_rx_total_bytes: Option<u64>,
@@ -2911,12 +2911,6 @@ fn view_from_metrics(
     } else {
         clamp_percent(storage)
     };
-    let net_percent = if hide_metrics {
-        0
-    } else {
-        network_activity_percent(rx_bytes_per_sec, tx_bytes_per_sec)
-    };
-
     HostSnapshot {
         id: host.id.clone(),
         name: display_name,
@@ -2957,13 +2951,12 @@ fn view_from_metrics(
             )
         },
         net_history: if hide_metrics {
-            blank_history()
+            Vec::new()
         } else {
-            percent_history(
+            network_history(
                 previous.map(|host| host.net_history.as_slice()),
-                net_percent,
-                &host.id,
-                13,
+                rx_bytes_per_sec,
+                tx_bytes_per_sec,
             )
         },
         net_rx_bytes_per_sec: if hide_metrics { None } else { rx_bytes_per_sec },
@@ -3224,13 +3217,19 @@ fn pseudo_history(current: u16, id: &str, salt: usize, len: usize) -> Vec<u16> {
         .collect()
 }
 
-fn network_activity_percent(rx_bytes_per_sec: Option<f64>, tx_bytes_per_sec: Option<f64>) -> u16 {
-    let total_kib = (rx_bytes_per_sec.unwrap_or(0.0) + tx_bytes_per_sec.unwrap_or(0.0)) / 1024.0;
-    if total_kib <= 0.0 {
-        0
-    } else {
-        clamp_percent((total_kib.log10() as f32 * 24.0).clamp(1.0, 99.0))
+fn network_history(previous: Option<&[f64]>, rx: Option<f64>, tx: Option<f64>) -> Vec<f64> {
+    let Some((rx, tx)) = rx.zip(tx) else {
+        return Vec::new();
+    };
+    let total = rx + tx;
+    if !rx.is_finite() || !tx.is_finite() || rx < 0.0 || tx < 0.0 || !total.is_finite() {
+        return Vec::new();
     }
+    let mut history = previous.unwrap_or_default().to_vec();
+    history.push(total);
+    let excess = history.len().saturating_sub(HISTORY_LEN);
+    history.drain(..excess);
+    history
 }
 
 fn network_rate(
@@ -3485,6 +3484,62 @@ fn adjust_refresh_interval(current: Duration, delta_ms: i64) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_graph_history_keeps_only_real_linear_rate_samples() {
+        let server = ServerConfig::local("local", "Local");
+        let make_view = |payload: &str, previous: Option<&HostSnapshot>, elapsed| {
+            let metrics =
+                crate::collectors::metrics_from_key_values(&server, HostSource::Local, payload);
+            view_from_metrics(
+                metrics,
+                Some(&server),
+                0,
+                Utc::now(),
+                true,
+                previous,
+                elapsed,
+            )
+        };
+        let first = make_view("net_rx_bytes=1000\nnet_tx_bytes=2000\n", None, None);
+        assert!(
+            first.net_history.is_empty(),
+            "first counters are not a rate"
+        );
+        let second = make_view(
+            "net_rx_bytes=1001\nnet_tx_bytes=2002\n",
+            Some(&first),
+            Some(2.0),
+        );
+        assert_eq!(second.net_history, vec![1.5]);
+        let third = make_view(
+            "net_rx_bytes=1003\nnet_tx_bytes=2006\n",
+            Some(&second),
+            Some(2.0),
+        );
+        assert_eq!(third.net_history, vec![1.5, 3.0]);
+        let idle = make_view(
+            "net_rx_bytes=1003\nnet_tx_bytes=2006\n",
+            Some(&third),
+            Some(1.0),
+        );
+        assert_eq!(idle.net_history, vec![1.5, 3.0, 0.0]);
+        let missing = make_view("net_rx_bytes=1004\n", Some(&idle), Some(1.0));
+        assert!(missing.net_history.is_empty());
+        let reset = make_view("net_rx_bytes=1\nnet_tx_bytes=1\n", Some(&third), Some(1.0));
+        assert!(reset.net_history.is_empty());
+
+        let mut previous = idle;
+        for _ in 0..HISTORY_LEN {
+            previous = make_view(
+                "net_rx_bytes=1003\nnet_tx_bytes=2006\n",
+                Some(&previous),
+                Some(1.0),
+            );
+        }
+        assert_eq!(previous.net_history.len(), HISTORY_LEN);
+        assert!(previous.net_history.iter().all(|&v| v == 0.0));
+    }
 
     #[test]
     fn gpu_history_tracks_device_identity_and_only_real_samples() {

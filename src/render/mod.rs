@@ -611,7 +611,13 @@ fn gpu_cell_lines(
     let name_width = usize::from(width).saturating_sub(label.len() + 3);
     let name = gpu_name_to_width(compact_gpu_name(&gpu.metrics.name), name_width);
     let mut lines = vec![
-        section_line(&label, &[name], theme::GPU, width),
+        Line::from(vec![
+            Span::styled(
+                label,
+                Style::default().fg(theme::GPU).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" · {name}"), Style::default().fg(theme::MUTED)),
+        ]),
         Line::from(gpu_detail(gpu).join(" · ")),
     ];
     if available && gpu.metrics.usage_percent.is_some() {
@@ -1566,6 +1572,26 @@ mod tests {
     }
 
     #[test]
+    fn gpu_headers_do_not_join_horizontal_rules_to_the_center_separator() {
+        let buffer = test_dashboard_buffer(vec![test_gpu_host(&["Card-A", "Card-B"])], 120, 40);
+        let a = test_text_position(&buffer, "gpu 0");
+        let b = test_text_position(&buffer, "gpu 1");
+        assert_eq!(a.1, b.1);
+        let row = (0..buffer.area.width)
+            .map(|x| buffer[(x, a.1)].symbol())
+            .collect::<String>();
+        assert!(
+            !row.contains('─'),
+            "GPU title rules must not meet the central divider: {row}"
+        );
+        assert!(row.contains("gpu 0 · Card-A"), "{row}");
+        assert!(row.contains("gpu 1 · Card-B"), "{row}");
+        assert_eq!(buffer[(b.0 - 1, b.1)].symbol(), "│");
+        test_text_position(&buffer, "─cpu─");
+        test_text_position(&buffer, "─ram─");
+    }
+
+    #[test]
     fn gpu_pairs_share_a_row_only_when_the_card_is_wide() {
         let host = test_gpu_host(&["Card-A", "Card-B"]);
         let wide = test_dashboard_buffer(vec![host.clone()], 120, 40);
@@ -1673,7 +1699,7 @@ mod tests {
         let b = test_text_position(&buffer, "gpu 1");
         assert_eq!(a.1, b.1);
         assert_eq!(b.0 - a.0, 35);
-        assert_eq!(buffer[(b.0 - 2, b.1)].symbol(), "│");
+        assert_eq!(buffer[(b.0 - 1, b.1)].symbol(), "│");
         assert!((b.0..buffer.area.width).any(|x| buffer[(x, b.1)].symbol() == "…"));
         let state = AppState {
             title: "Test".to_string(),
@@ -1762,8 +1788,8 @@ mod tests {
                     "{width}x{height} missing {detail}: {text}"
                 );
             }
-            assert_eq!(text.matches("─gpu 0─").count(), 1, "{text}");
-            assert_eq!(text.matches("─gpu 1─").count(), 1, "{text}");
+            assert_eq!(text.matches("gpu 0 · ").count(), 1, "{text}");
+            assert_eq!(text.matches("gpu 1 · ").count(), 1, "{text}");
             assert!(
                 buffer.content.iter().any(|cell| cell.fg == theme::GPU
                     && cell

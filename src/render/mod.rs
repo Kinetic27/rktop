@@ -172,23 +172,19 @@ fn draw_host_grid(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     frame.render_widget(block, area);
 
     let columns = grid_columns(inner.width, state.hosts.len());
-    let row_infos = row_layout_infos(&state.hosts, columns);
+    let row_infos = row_layout_infos(&state.hosts, columns, inner.width);
     let column_disk_mount_widths = column_disk_mount_widths(&state.hosts, columns);
     let rows = disk_priority_row_areas(inner, &row_infos);
 
     for (row_info, row_area) in row_infos.iter().zip(rows.iter()) {
         let row_hosts = &state.hosts[row_info.start..row_info.end];
-        let col_constraints = vec![Constraint::Ratio(1, row_hosts.len() as u32); row_hosts.len()];
-        let cols = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints(col_constraints)
-            .split(*row_area);
+        let cols = host_column_areas(*row_area, row_hosts.len());
 
         for (col_index, (host, col)) in row_hosts.iter().zip(cols.iter()).enumerate() {
             let layout = card_content_layout(
                 col.height.saturating_sub(CARD_BORDER_ROWS),
                 row_info.disk_rows,
-                host.gpus.len(),
+                row_info.gpu_rows,
             );
             let mount_width = column_disk_mount_widths
                 .get(col_index)
@@ -204,10 +200,17 @@ struct RowLayoutInfo {
     start: usize,
     end: usize,
     disk_rows: usize,
-    gpu_count: usize,
+    gpu_rows: usize,
 }
 
-fn row_layout_infos(hosts: &[HostSnapshot], columns: usize) -> Vec<RowLayoutInfo> {
+fn host_column_areas(area: Rect, host_count: usize) -> std::rc::Rc<[Rect]> {
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints(vec![Constraint::Ratio(1, host_count as u32); host_count])
+        .split(area)
+}
+
+fn row_layout_infos(hosts: &[HostSnapshot], columns: usize, width: u16) -> Vec<RowLayoutInfo> {
     hosts
         .chunks(columns)
         .enumerate()
@@ -224,9 +227,14 @@ fn row_layout_infos(hosts: &[HostSnapshot], columns: usize) -> Vec<RowLayoutInfo
                 start,
                 end,
                 disk_rows,
-                gpu_count: row_hosts
+                gpu_rows: row_hosts
                     .iter()
-                    .map(|host| host.gpus.len())
+                    .zip(host_column_areas(Rect::new(0, 0, width, 1), row_hosts.len()).iter())
+                    .map(|(host, area)| {
+                        host.gpus
+                            .len()
+                            .div_ceil(gpu_columns(&host.gpus, area.width.saturating_sub(2)))
+                    })
                     .max()
                     .unwrap_or(0),
             }
@@ -270,7 +278,7 @@ fn disk_priority_row_heights(total_height: u16, row_infos: &[RowLayoutInfo]) -> 
 
     let mut heights = row_infos
         .iter()
-        .map(|row| preferred_row_height(row.disk_rows, row.gpu_count))
+        .map(|row| preferred_row_height(row.disk_rows, row.gpu_rows))
         .collect::<Vec<_>>();
     let preferred_total = heights.iter().sum::<u16>();
 
@@ -287,10 +295,10 @@ fn disk_priority_row_heights(total_height: u16, row_infos: &[RowLayoutInfo]) -> 
     heights
 }
 
-fn preferred_row_height(disk_rows: usize, gpu_count: usize) -> u16 {
+fn preferred_row_height(disk_rows: usize, gpu_rows: usize) -> u16 {
     (usize::from(CARD_BORDER_ROWS)
         + CARD_FIXED_CONTENT_ROWS
-        + gpu_count * 2
+        + gpu_rows * 2
         + disk_rows.min(MAX_DISK_ROWS))
     .min(usize::from(u16::MAX)) as u16
 }
@@ -391,27 +399,20 @@ fn draw_host_card(
         lines.extend(blank_lines(layout.ram_graph_rows));
     }
 
-    for (gpu, graph_rows) in host.gpus.iter().zip(&layout.gpu_graph_rows) {
-        lines.push(section_line(
-            "gpu",
-            &gpu_detail(gpu),
-            theme::GPU,
+    let gpu_columns = gpu_columns(&host.gpus, inner.width);
+    let mut rendered_gpu_rows = 0;
+    for (row, gpus) in host.gpus.chunks(gpu_columns).enumerate() {
+        lines.extend(gpu_row_lines(
+            gpus,
+            row * gpu_columns,
+            layout.gpu_graph_rows[row],
             inner.width,
+            available,
         ));
-        lines.push(Line::from(Span::styled(
-            fit_text(&gpu.metrics.name, usize::from(inner.width)),
-            Style::default().fg(theme::MUTED),
-        )));
-        if available && gpu.metrics.usage_percent.is_some() {
-            lines.extend(history_graph_lines(
-                &gpu.history,
-                theme::GPU,
-                *graph_rows,
-                history_width,
-            ));
-        } else {
-            lines.extend(blank_lines(*graph_rows));
-        }
+        rendered_gpu_rows += 1;
+    }
+    for graph_rows in layout.gpu_graph_rows.iter().skip(rendered_gpu_rows) {
+        lines.extend(blank_lines(2 + graph_rows));
     }
 
     lines.push(net_line(host, inner.width));
@@ -458,7 +459,7 @@ fn draw_host_card(
 }
 
 fn section_line(
-    label: &'static str,
+    label: &str,
     parts: &[String],
     color: ratatui::style::Color,
     inner_width: u16,
@@ -483,17 +484,17 @@ impl SectionDetail {
 }
 
 fn section_line_with_details(
-    label: &'static str,
+    label: &str,
     parts: &[SectionDetail],
     color: ratatui::style::Color,
     inner_width: u16,
 ) -> Line<'static> {
     let title = label.to_string();
-    let prefix_len = 1 + title.chars().count();
+    let prefix_len = 1 + Span::raw(title.as_str()).width();
     let separator_len = parts.len();
     let detail_len = parts
         .iter()
-        .map(|part| part.text.chars().count())
+        .map(|part| Span::raw(part.text.as_str()).width())
         .sum::<usize>()
         + separator_len;
     let rule_len = usize::from(inner_width)
@@ -552,6 +553,113 @@ fn gpu_detail(gpu: &GpuSnapshot) -> Vec<String> {
     ]
 }
 
+fn gpu_columns(gpus: &[GpuSnapshot], width: u16) -> usize {
+    let minimum = gpus
+        .iter()
+        .map(|gpu| Line::from(gpu_detail(gpu).join(" · ")).width())
+        .max()
+        .unwrap_or(0)
+        .max(34);
+    if gpus.len() > 1 && usize::from(width) >= minimum * 2 + 1 {
+        2
+    } else {
+        1
+    }
+}
+
+fn compact_gpu_name(name: &str) -> &str {
+    let short = name
+        .strip_prefix("NVIDIA ")
+        .or_else(|| name.strip_prefix("Advanced Micro Devices, Inc. [AMD/ATI] "))
+        .or_else(|| name.strip_prefix("Intel Corporation "))
+        .unwrap_or(name);
+    let short = short.strip_suffix(" Workstation Edition").unwrap_or(short);
+    let short = short.strip_suffix(" Max-Q").unwrap_or(short);
+    short.strip_suffix(" Blackwell").unwrap_or(short)
+}
+
+fn gpu_name_to_width(name: &str, width: usize) -> String {
+    let span = Span::raw(name);
+    if span.width() <= width {
+        return name.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut text = String::new();
+    let mut used = 0;
+    for grapheme in span.styled_graphemes(Style::default()) {
+        let next = Span::raw(grapheme.symbol).width();
+        if used + next > width - 1 {
+            break;
+        }
+        text.push_str(grapheme.symbol);
+        used += next;
+    }
+    text.push('…');
+    text
+}
+
+fn gpu_cell_lines(
+    gpu: &GpuSnapshot,
+    index: usize,
+    graph_rows: usize,
+    width: u16,
+    available: bool,
+) -> Vec<Line<'static>> {
+    let label = format!("gpu {index}");
+    let name_width = usize::from(width).saturating_sub(label.len() + 3);
+    let name = gpu_name_to_width(compact_gpu_name(&gpu.metrics.name), name_width);
+    let mut lines = vec![
+        section_line(&label, &[name], theme::GPU, width),
+        Line::from(gpu_detail(gpu).join(" · ")),
+    ];
+    if available && gpu.metrics.usage_percent.is_some() {
+        lines.extend(history_graph_lines(
+            &gpu.history,
+            theme::GPU,
+            graph_rows,
+            usize::from(width),
+        ));
+    } else {
+        lines.extend(blank_lines(graph_rows));
+    }
+    lines
+}
+
+fn gpu_row_lines(
+    gpus: &[GpuSnapshot],
+    first_index: usize,
+    graph_rows: usize,
+    width: u16,
+    available: bool,
+) -> Vec<Line<'static>> {
+    if gpus.len() == 1 {
+        return gpu_cell_lines(&gpus[0], first_index, graph_rows, width, available);
+    }
+    let left_width = width.saturating_sub(1) / 2;
+    let right_width = width.saturating_sub(left_width + 1);
+    let left = gpu_cell_lines(&gpus[0], first_index, graph_rows, left_width, available);
+    let right = gpu_cell_lines(
+        &gpus[1],
+        first_index + 1,
+        graph_rows,
+        right_width,
+        available,
+    );
+    left.into_iter()
+        .zip(right)
+        .map(|(mut left, right)| {
+            let padding = usize::from(left_width).saturating_sub(left.width());
+            left.spans.push(Span::raw(" ".repeat(padding)));
+            left.spans
+                .push(Span::styled("│", Style::default().fg(theme::BORDER)));
+            left.spans.extend(right.spans);
+            left
+        })
+        .collect()
+}
+
 fn history_graph_lines(
     history: &[u16],
     color: ratatui::style::Color,
@@ -606,28 +714,28 @@ struct CardContentLayout {
 fn card_content_layout(
     inner_height: u16,
     row_disk_count: usize,
-    gpu_count: usize,
+    gpu_rows: usize,
 ) -> CardContentLayout {
     let height = usize::from(inner_height);
-    let fixed_rows = CARD_FIXED_CONTENT_ROWS + gpu_count * 2;
+    let fixed_rows = CARD_FIXED_CONTENT_ROWS + gpu_rows * 2;
     let disk_rows = row_disk_count
         .min(MAX_DISK_ROWS)
         .min(height.saturating_sub(fixed_rows));
     let graph_rows = height.saturating_sub(fixed_rows + disk_rows);
 
-    let graph_count = 3 + gpu_count;
+    let graph_count = 3 + gpu_rows;
     let base_graph_rows = graph_rows / graph_count;
     let extra_graph_rows = graph_rows % graph_count;
     let cpu_graph_rows = base_graph_rows + usize::from(extra_graph_rows > 0);
     let ram_graph_rows = base_graph_rows + usize::from(extra_graph_rows > 1);
     // Keep utilization graphs visible before spending spare rows on throughput.
-    let net_graph_rows = base_graph_rows + usize::from(extra_graph_rows > 2 + gpu_count);
+    let net_graph_rows = base_graph_rows + usize::from(extra_graph_rows > 2 + gpu_rows);
 
     CardContentLayout {
         cpu_graph_rows,
         ram_graph_rows,
         net_graph_rows,
-        gpu_graph_rows: (0..gpu_count)
+        gpu_graph_rows: (0..gpu_rows)
             .map(|i| base_graph_rows + usize::from(extra_graph_rows > i + 2))
             .collect(),
         disk_rows,
@@ -1402,19 +1510,19 @@ mod tests {
                 start: 0,
                 end: 2,
                 disk_rows: 1,
-                gpu_count: 0,
+                gpu_rows: 0,
             },
             RowLayoutInfo {
                 start: 2,
                 end: 4,
                 disk_rows: 1,
-                gpu_count: 0,
+                gpu_rows: 0,
             },
             RowLayoutInfo {
                 start: 4,
                 end: 6,
                 disk_rows: 8,
-                gpu_count: 0,
+                gpu_rows: 0,
             },
         ];
         let heights = disk_priority_row_heights(48, &rows);
@@ -1458,6 +1566,149 @@ mod tests {
     }
 
     #[test]
+    fn gpu_pairs_share_a_row_only_when_the_card_is_wide() {
+        let host = test_gpu_host(&["Card-A", "Card-B"]);
+        let wide = test_dashboard_buffer(vec![host.clone()], 120, 40);
+        let a = test_text_position(&wide, "Card-A");
+        let b = test_text_position(&wide, "Card-B");
+        assert_eq!(a.1, b.1, "wide cards should place GPUs side by side");
+        assert!(b.0 > a.0 + 34);
+        let narrow = test_dashboard_buffer(vec![host], 40, 32);
+        let a = test_text_position(&narrow, "Card-A");
+        let b = test_text_position(&narrow, "Card-B");
+        assert!(b.1 > a.1, "narrow cards must stack GPUs");
+    }
+
+    #[test]
+    fn gpu_pairing_switches_at_the_minimum_readable_cell_width() {
+        for (width, paired) in [(74, false), (75, true), (76, true)] {
+            let buffer =
+                test_dashboard_buffer(vec![test_gpu_host(&["Card-A", "Card-B"])], width, 40);
+            let a = test_text_position(&buffer, "gpu 0");
+            let b = test_text_position(&buffer, "gpu 1");
+            assert_eq!(a.1 == b.1, paired, "terminal width {width}");
+            test_text_position(&buffer, "225.5G/900.0G");
+        }
+    }
+
+    #[test]
+    fn single_and_unpaired_final_gpus_keep_full_width_graphs() {
+        for names in [vec!["Card-A"], vec!["Card-A", "Card-B", "Card-C"]] {
+            let last_index = names.len() - 1;
+            let buffer = test_dashboard_buffer(vec![test_gpu_host(&names)], 120, 48);
+            let first = test_text_position(&buffer, "gpu 0");
+            let last = test_text_position(&buffer, &format!("gpu {last_index}"));
+            assert_eq!(first.0, last.0);
+            if last_index > 0 {
+                assert_eq!(test_text_position(&buffer, "gpu 1").1, first.1);
+                assert!(last.1 > first.1);
+            }
+            let net_y = test_text_position(&buffer, "─net─").1;
+            assert!(
+                (last.1 + 2..net_y).any(|y| {
+                    let cell = &buffer[(110, y)];
+                    cell.fg == theme::GPU
+                        && cell
+                            .symbol()
+                            .chars()
+                            .any(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))
+                }),
+                "the final graph must reach the right edge of the full card"
+            );
+            test_text_position(&buffer, "225.5G/900.0G");
+        }
+    }
+
+    #[test]
+    fn gpu_count_does_not_shift_same_row_cpu_ram_network_or_disks() {
+        for width in [210, 240] {
+            let buffer = test_dashboard_buffer(
+                vec![
+                    test_gpu_host(&[]),
+                    test_gpu_host(&["Card-A"]),
+                    test_gpu_host(&["Card-B", "Card-C"]),
+                ],
+                width,
+                48,
+            );
+            for section in ["─cpu─", "─ram─", "─net─", "─disk─"] {
+                let positions = test_text_positions(&buffer, section);
+                assert_eq!(positions.len(), 3, "{section} at width {width}");
+                assert!(
+                    positions
+                        .iter()
+                        .all(|position| position.1 == positions[0].1),
+                    "{section} must align across hosts at width {width}: {positions:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_host_grid_row_uses_its_actual_wider_cards() {
+        let hosts = vec![
+            test_gpu_host(&[]),
+            test_gpu_host(&[]),
+            test_gpu_host(&[]),
+            test_gpu_host(&["Card-A", "Card-B"]),
+        ];
+        let buffer = test_dashboard_buffer(hosts, 200, 64);
+        assert_eq!(
+            test_text_position(&buffer, "Card-A").1,
+            test_text_position(&buffer, "Card-B").1
+        );
+        assert_eq!(test_text_positions(&buffer, "225.5G/900.0G").len(), 4);
+    }
+
+    #[test]
+    fn compact_gpu_titles_preserve_indices_unicode_boundaries_and_full_snapshots() {
+        let full = "NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition";
+        let host = test_gpu_host(&[
+            full,
+            "显卡工作站超长型号显卡工作站超长型号显卡工作站超长型号",
+        ]);
+        let buffer = test_dashboard_buffer(vec![host.clone()], 75, 40);
+        test_text_position(&buffer, "RTX PRO 6000");
+        let a = test_text_position(&buffer, "gpu 0");
+        let b = test_text_position(&buffer, "gpu 1");
+        assert_eq!(a.1, b.1);
+        assert_eq!(b.0 - a.0, 35);
+        assert_eq!(buffer[(b.0 - 2, b.1)].symbol(), "│");
+        assert!((b.0..buffer.area.width).any(|x| buffer[(x, b.1)].symbol() == "…"));
+        let state = AppState {
+            title: "Test".to_string(),
+            generated_at: chrono::Utc::now(),
+            mode: Mode::Live,
+            refresh_interval_ms: 1000,
+            hosts: vec![host],
+        };
+        assert!(snapshot_text(&state).contains(full));
+    }
+
+    #[test]
+    fn paired_gpu_graphs_do_not_invent_zero_or_missing_utilization() {
+        let mut host = test_gpu_host(&["Card-A", "Card-B"]);
+        host.gpus[0].metrics.usage_percent = Some(0.0);
+        host.gpus[0].history = vec![0];
+        host.gpus[1].metrics.usage_percent = None;
+        // A stale history must not be drawn when the current measurement is missing.
+        host.gpus[1].history = vec![100];
+        let buffer = test_dashboard_buffer(vec![host], 120, 40);
+        let a = test_text_position(&buffer, "gpu 0");
+        let b = test_text_position(&buffer, "gpu 1");
+        assert_eq!(a.1, b.1);
+        test_text_position(&buffer, "0% · 8.0G/24.0G · 62°C");
+        test_text_position(&buffer, "N/A · 8.0G/24.0G · 62°C");
+        assert!(!buffer.content.iter().any(|cell| {
+            cell.fg == theme::GPU
+                && cell
+                    .symbol()
+                    .chars()
+                    .any(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))
+        }));
+    }
+
+    #[test]
     fn gpu_cards_render_graphs_vram_and_unavailable_fields_without_hiding_disks() {
         let mut host = test_host_with_disks(vec![test_disk("/", 225.5, 900.0, 25)]);
         let metrics = crate::collectors::metrics_from_key_values(
@@ -1494,7 +1745,7 @@ mod tests {
                 .map(|cell| cell.symbol())
                 .collect::<String>();
             for detail in [
-                "NVIDIA RTX 4090",
+                "RTX 4090",
                 "Intel Graphics",
                 "65%",
                 "8.0G/24.0G",
@@ -1511,7 +1762,8 @@ mod tests {
                     "{width}x{height} missing {detail}: {text}"
                 );
             }
-            assert_eq!(text.matches("─gpu─").count(), 2, "{text}");
+            assert_eq!(text.matches("─gpu 0─").count(), 1, "{text}");
+            assert_eq!(text.matches("─gpu 1─").count(), 1, "{text}");
             assert!(
                 buffer.content.iter().any(|cell| cell.fg == theme::GPU
                     && cell
@@ -1541,7 +1793,7 @@ mod tests {
                 refresh_interval_ms: 1_000,
                 hosts: vec![test_host_with_disks(vec![test_disk("/", 1.0, 2.0, 50)]); host_count],
             };
-            let row_infos = row_layout_infos(&state.hosts, 1);
+            let row_infos = row_layout_infos(&state.hosts, 1, 34);
             for height in [0, 1, 15] {
                 let rows = disk_priority_row_areas(Rect::new(3, 6, 34, height), &row_infos);
                 assert_eq!(rows.iter().map(|row| row.height).sum::<u16>(), height);
@@ -1580,6 +1832,81 @@ mod tests {
             assert!(text.contains("Terminal size too small:"));
             assert!(text.contains("Width = 40 Height = 24"));
         }
+    }
+
+    fn test_gpu_host(names: &[&str]) -> HostSnapshot {
+        let mut host = test_host_with_disks(vec![test_disk("/", 225.5, 900.0, 25)]);
+        let payload = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| format!("gpu_nvidia=GPU-{index}, 65, 8192, 24576, 62, {name}\n"))
+            .collect::<String>();
+        host.gpus = crate::collectors::metrics_from_key_values(
+            &crate::config::ServerConfig::local("local", "Local"),
+            crate::model::HostSource::Local,
+            &payload,
+        )
+        .gpus
+        .into_iter()
+        .map(|metrics| GpuSnapshot {
+            metrics,
+            history: vec![65],
+        })
+        .collect();
+        host
+    }
+
+    fn test_dashboard_buffer(
+        hosts: Vec<HostSnapshot>,
+        width: u16,
+        height: u16,
+    ) -> ratatui::buffer::Buffer {
+        let state = AppState {
+            title: "Test dashboard".to_string(),
+            generated_at: chrono::Utc::now(),
+            mode: Mode::Live,
+            refresh_interval_ms: 1000,
+            hosts,
+        };
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &Dashboard { state: &state }))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn test_text_position(buffer: &ratatui::buffer::Buffer, text: &str) -> (u16, u16) {
+        test_text_positions(buffer, text)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("missing {text}"))
+    }
+
+    fn test_text_positions(buffer: &ratatui::buffer::Buffer, text: &str) -> Vec<(u16, u16)> {
+        let graphemes = Span::raw(text);
+        let graphemes = graphemes
+            .styled_graphemes(Style::default())
+            .map(|g| g.symbol.to_string())
+            .collect::<Vec<_>>();
+        let width = Span::raw(text).width() as u16;
+        let mut positions = Vec::new();
+        if width == 0 || width > buffer.area.width {
+            return positions;
+        }
+        for y in 0..buffer.area.height {
+            for x in 0..=buffer.area.width.saturating_sub(width) {
+                let mut offset = 0;
+                if graphemes.iter().all(|symbol| {
+                    let matched = buffer[(x + offset, y)].symbol() == symbol;
+                    offset += Span::raw(symbol.as_str()).width() as u16;
+                    matched
+                }) {
+                    positions.push((x, y));
+                }
+            }
+        }
+        positions
     }
 
     fn test_disk(mount: &str, used_gib: f64, total_gib: f64, percent: u16) -> DiskSnapshot {

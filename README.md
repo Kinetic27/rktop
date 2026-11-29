@@ -33,8 +33,8 @@ CPU, RAM, and GPU utilization graphs use a fixed 0–100% scale so heights are c
 ### Debian / Ubuntu (recommended)
 
 ```bash
-wget https://github.com/Kinetic27/rktop/releases/download/v0.1.11/rktop_0.1.11_amd64.deb
-sudo apt install ./rktop_0.1.11_amd64.deb
+wget https://github.com/Kinetic27/rktop/releases/download/v0.1.12/rktop_0.1.12_amd64.deb
+sudo apt install ./rktop_0.1.12_amd64.deb
 rktop config
 rktop doctor
 rktop
@@ -45,7 +45,7 @@ rktop
 Use this when you want `rktop` and `config.toml` to stay in one extracted folder.
 
 ```bash
-RKTOP_VERSION=v0.1.11
+RKTOP_VERSION=v0.1.12
 wget "https://github.com/Kinetic27/rktop/releases/download/${RKTOP_VERSION}/rktop_${RKTOP_VERSION#v}_linux_x86_64.tar.gz"
 tar -xzf "rktop_${RKTOP_VERSION#v}_linux_x86_64.tar.gz"
 cd rktop
@@ -59,7 +59,7 @@ cd rktop
 Experimental: run `rktop` on macOS to monitor Linux SSH hosts. Local macOS metrics are not implemented yet.
 
 ```bash
-RKTOP_VERSION=v0.1.11
+RKTOP_VERSION=v0.1.12
 wget "https://github.com/Kinetic27/rktop/releases/download/${RKTOP_VERSION}/rktop_${RKTOP_VERSION#v}_macos_x86_64.tar.gz"
 tar -xzf "rktop_${RKTOP_VERSION#v}_macos_x86_64.tar.gz"
 cd rktop
@@ -73,7 +73,7 @@ cd rktop
 Portable zip:
 
 ```powershell
-$Version = "v0.1.11"
+$Version = "v0.1.12"
 Invoke-WebRequest "https://github.com/Kinetic27/rktop/releases/download/$Version/rktop_${Version}_windows_x86_64.zip" -OutFile rktop.zip
 Expand-Archive .\rktop.zip -DestinationPath . -Force
 cd .\rktop
@@ -205,6 +205,8 @@ Remote Linux hosts should provide a POSIX shell, `/proc`, `df`, `awk`, `grep`, `
 
 GPU monitoring is automatic for local Linux and Linux SSH hosts. Each detected GPU gets a utilization history graph, device name, VRAM used/total, and temperature when available. Multiple GPUs are tracked independently by NVIDIA UUID or PCI address, even when device order changes. If the model name is unavailable, AMD/Intel cards show their vendor and PCI device ID.
 
+CPU and RAM graphs remain full width. Multiple GPUs share two columns when each has at least 34 terminal columns and its measurements fit; narrow cards stack them, and a single GPU or unpaired final GPU uses the full width. GPU titles include a device index and a shortened model name, with long names ellipsized; snapshots retain the full name. Cards in the same dashboard row reserve a shared GPU area to keep CPU, RAM, network, and disk sections aligned.
+
 | Vendor | Collection requirements on the monitored host |
 | --- | --- |
 | NVIDIA | Working driver, `nvidia-smi`, and coreutils `timeout` in the collection user's `PATH`; queries time out after two seconds. |
@@ -256,7 +258,7 @@ Build a local Debian package:
 
 ```bash
 scripts/build-deb.sh
-sudo apt install ./dist/rktop_0.1.11_amd64.deb
+sudo apt install ./dist/rktop_0.1.12_amd64.deb
 ```
 
 Development uses a lightweight Git Flow style. `main` is stable/release-ready. `develop` collects the next batch of changes before release merge-back to `main`, and work happens on topic branches. See [`docs/branching.md`](docs/branching.md).

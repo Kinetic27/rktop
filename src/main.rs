@@ -9,6 +9,7 @@ mod fixtures;
 mod model;
 mod render;
 mod theme;
+mod update;
 
 use anyhow::Result;
 

@@ -17,7 +17,7 @@ const MAX_DISK_MOUNT_LABEL_WIDTH: usize = 12;
 const MIN_TERMINAL_WIDTH: u16 = 40;
 const MIN_TERMINAL_HEIGHT: u16 = 24;
 const CARD_BORDER_ROWS: u16 = 2;
-const CARD_FIXED_CONTENT_ROWS: usize = 6;
+const CARD_FIXED_CONTENT_ROWS: usize = 7;
 const MAX_DISK_ROWS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -415,12 +415,20 @@ fn draw_host_card(
     }
 
     lines.push(net_line(host, inner.width));
+    let net_upper = network_graph_upper(&host.net_history);
+    lines.push(Line::from(Span::styled(
+        match net_upper {
+            Some(upper) => format!("RX+TX max {}", format_rate(Some(upper))),
+            None => "RX+TX max N/A (sampling)".to_string(),
+        },
+        Style::default().fg(theme::MUTED),
+    )));
     if available {
-        lines.extend(history_graph_lines(
+        lines.extend(throughput_graph_lines(
             &host.net_history,
-            theme::NETWORK,
             layout.net_graph_rows,
             history_width,
+            net_upper.unwrap_or(1.0),
         ));
     } else {
         lines.extend(blank_lines(layout.net_graph_rows));
@@ -550,10 +558,34 @@ fn history_graph_lines(
     rows: usize,
     width: usize,
 ) -> Vec<Line<'static>> {
-    vertical_braille_graph(history, rows, width)
+    let points = history
+        .iter()
+        .map(|&value| f64::from(value))
+        .collect::<Vec<_>>();
+    vertical_braille_graph(&points, rows, width, 100.0)
         .into_iter()
         .map(|graph| graph_line(&graph, color))
         .collect::<Vec<_>>()
+}
+
+fn network_graph_upper(history: &[f64]) -> Option<f64> {
+    history
+        .iter()
+        .copied()
+        .reduce(f64::max)
+        .map(|peak| peak.max(1.0))
+}
+
+fn throughput_graph_lines(
+    history: &[f64],
+    rows: usize,
+    width: usize,
+    upper: f64,
+) -> Vec<Line<'static>> {
+    vertical_braille_graph(history, rows, width, upper)
+        .into_iter()
+        .map(|graph| graph_line(&graph, theme::NETWORK))
+        .collect()
 }
 
 fn blank_lines(count: usize) -> Vec<Line<'static>> {
@@ -588,14 +620,15 @@ fn card_content_layout(
     let extra_graph_rows = graph_rows % graph_count;
     let cpu_graph_rows = base_graph_rows + usize::from(extra_graph_rows > 0);
     let ram_graph_rows = base_graph_rows + usize::from(extra_graph_rows > 1);
-    let net_graph_rows = base_graph_rows + usize::from(extra_graph_rows > 2);
+    // Keep utilization graphs visible before spending spare rows on throughput.
+    let net_graph_rows = base_graph_rows + usize::from(extra_graph_rows > 2 + gpu_count);
 
     CardContentLayout {
         cpu_graph_rows,
         ram_graph_rows,
         net_graph_rows,
         gpu_graph_rows: (0..gpu_count)
-            .map(|i| base_graph_rows + usize::from(extra_graph_rows > i + 3))
+            .map(|i| base_graph_rows + usize::from(extra_graph_rows > i + 2))
             .collect(),
         disk_rows,
     }
@@ -645,7 +678,12 @@ fn push_graph_span(
     spans.push(Span::styled(text, Style::default().fg(graph_color)));
 }
 
-fn vertical_braille_graph(history: &[u16], rows: usize, width: usize) -> Vec<Vec<GraphCell>> {
+fn vertical_braille_graph(
+    history: &[f64],
+    rows: usize,
+    width: usize,
+    upper: f64,
+) -> Vec<Vec<GraphCell>> {
     const LEFT_DOTS: [u8; 4] = [0x40, 0x04, 0x02, 0x01];
     const RIGHT_DOTS: [u8; 4] = [0x80, 0x20, 0x10, 0x08];
 
@@ -655,38 +693,21 @@ fn vertical_braille_graph(history: &[u16], rows: usize, width: usize) -> Vec<Vec
 
     let total_pixels = rows * 4;
     let max_points = width * 2;
-    let source = if history.is_empty() {
-        &[0][..]
-    } else {
-        history
-    };
-    let points = resampled_history_points(source, max_points);
+    let points = resampled_history_points(history, max_points);
     let mut masks = vec![vec![0u8; width]; rows];
-    let Some((low, high)) = graph_range(&points) else {
-        return masks
-            .into_iter()
-            .map(|row| {
-                row.into_iter()
-                    .map(|_| GraphCell {
-                        glyph: ' ',
-                        active: false,
-                    })
-                    .collect()
-            })
-            .collect();
-    };
-    let range = usize::from(high.saturating_sub(low).max(1));
 
-    for (idx, percent) in points.iter().enumerate() {
-        let capped = (*percent).clamp(low, high);
+    for (idx, value) in points.iter().enumerate() {
+        if !value.is_finite() || *value <= 0.0 {
+            continue;
+        }
         let x = idx / 2;
         if x >= width {
             continue;
         }
-        let offset = usize::from(capped.saturating_sub(low));
-        let y = ((offset * (total_pixels - 1)) + (range / 2)) / range;
+        let filled_pixels =
+            ((*value / upper).clamp(0.0, 1.0) * total_pixels as f64).ceil() as usize;
         let dots = if idx % 2 == 0 { LEFT_DOTS } else { RIGHT_DOTS };
-        for filled_y in 0..=y {
+        for filled_y in 0..filled_pixels {
             let row = rows - 1 - (filled_y / 4);
             let sub_row = filled_y % 4;
             masks[row][x] |= dots[sub_row];
@@ -713,12 +734,9 @@ fn vertical_braille_graph(history: &[u16], rows: usize, width: usize) -> Vec<Vec
         .collect()
 }
 
-fn resampled_history_points(source: &[u16], target_len: usize) -> Vec<u16> {
-    if target_len == 0 {
+fn resampled_history_points<T: Copy>(source: &[T], target_len: usize) -> Vec<T> {
+    if target_len == 0 || source.is_empty() {
         return Vec::new();
-    }
-    if source.is_empty() {
-        return vec![0; target_len];
     }
     if source.len() == 1 {
         return vec![source[0]; target_len];
@@ -732,28 +750,6 @@ fn resampled_history_points(source: &[u16], target_len: usize) -> Vec<u16> {
             source[source_idx]
         })
         .collect()
-}
-
-fn graph_range(points: &[u16]) -> Option<(u16, u16)> {
-    let max = points.iter().copied().max()?.min(100);
-    if max == 0 {
-        return None;
-    }
-    let min = points.iter().copied().min().unwrap_or(max).min(100);
-    let span = max.saturating_sub(min);
-    if span >= 14 {
-        return Some((min, max));
-    }
-
-    let center = (u32::from(min) + u32::from(max)) / 2;
-    let half_span = 7u32;
-    let mut low = center.saturating_sub(half_span) as u16;
-    let mut high = (center + half_span).min(100) as u16;
-    if high.saturating_sub(low) < 14 {
-        low = high.saturating_sub(14);
-        high = (low + 14).min(100);
-    }
-    Some((low, high))
 }
 
 fn progress_bar(percent: u16, width: usize) -> String {
@@ -1155,6 +1151,135 @@ mod tests {
     use super::*;
 
     #[test]
+    fn percentage_graph_height_matches_absolute_utilization() {
+        for (percent, expected_dots) in [(0, 0), (3, 2), (50, 20), (100, 40)] {
+            let lines = history_graph_lines(&[percent], theme::CPU, 5, 1);
+            let dots: u32 = lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .flat_map(|span| span.content.chars())
+                .filter(|ch| ('\u{2800}'..='\u{28ff}').contains(ch))
+                .map(|ch| (u32::from(ch) - 0x2800).count_ones())
+                .sum();
+            assert_eq!(dots, expected_dots, "{percent}% must use the 0..100 scale");
+        }
+    }
+
+    #[test]
+    fn zero_samples_stay_blank_next_to_busy_samples() {
+        let graph = vertical_braille_graph(&[0.0, 100.0], 5, 1, 100.0);
+        for row in graph {
+            // Only the right-hand sample may light dots in this braille cell.
+            assert_eq!(u32::from(row[0].glyph) - 0x2800, 0xb8);
+        }
+        let steady = vertical_braille_graph(&[50.0, 50.0], 5, 1, 100.0);
+        let changing = vertical_braille_graph(&[0.0, 50.0], 5, 1, 100.0);
+        for (steady_row, changing_row) in steady.iter().zip(changing) {
+            let right_dots = |cell: &GraphCell| {
+                if cell.active {
+                    (u32::from(cell.glyph) - 0x2800) & 0xb8
+                } else {
+                    0
+                }
+            };
+            assert_eq!(right_dots(&steady_row[0]), right_dots(&changing_row[0]));
+        }
+    }
+
+    #[test]
+    fn network_graph_is_linear_and_preserves_small_positive_samples() {
+        let graph = vertical_braille_graph(&[512.0, 1024.0], 5, 1, 1024.0);
+        let dots = |mask: u32| {
+            graph
+                .iter()
+                .map(|row| {
+                    if row[0].active {
+                        ((u32::from(row[0].glyph) - 0x2800) & mask).count_ones()
+                    } else {
+                        0
+                    }
+                })
+                .sum::<u32>()
+        };
+        assert_eq!(dots(0x47), 10, "half the throughput uses half the height");
+        assert_eq!(dots(0xb8), 20, "the graph upper bound fills the height");
+        let small = vertical_braille_graph(&[0.1, 1000.0], 5, 1, 1000.0);
+        assert_eq!((u32::from(small[4][0].glyph) - 0x2800) & 0x47, 0x40);
+        assert!(
+            vertical_braille_graph(&[0.0], 5, 1, 1.0)
+                .iter()
+                .flatten()
+                .all(|cell| !cell.active)
+        );
+        assert!(
+            vertical_braille_graph(&[], 5, 1, 1.0)
+                .iter()
+                .flatten()
+                .all(|cell| !cell.active)
+        );
+    }
+
+    #[test]
+    fn network_scale_and_current_rates_remain_visible_on_narrow_screens() {
+        for (history, rx, tx, expected, details) in [
+            (
+                vec![512.0, 1024.0],
+                Some(768.0),
+                Some(256.0),
+                "RX+TX max 1.0KiB/s",
+                ["↓768B/s", "↑256B/s"],
+            ),
+            (
+                vec![0.0],
+                Some(0.0),
+                Some(0.0),
+                "RX+TX max 1B/s",
+                ["↓0B/s", "↑0B/s"],
+            ),
+            (
+                vec![],
+                None,
+                None,
+                "RX+TX max N/A (sampling)",
+                ["↓sampling", "↑sampling"],
+            ),
+        ] {
+            let mut host = test_host_with_disks(vec![test_disk("/", 1.0, 2.0, 50)]);
+            host.net_history = history;
+            host.net_rx_bytes_per_sec = rx;
+            host.net_tx_bytes_per_sec = tx;
+            let state = AppState {
+                title: "Test dashboard".to_string(),
+                generated_at: chrono::Utc::now(),
+                mode: Mode::Live,
+                refresh_interval_ms: 1000,
+                hosts: vec![host],
+            };
+            for width in [40, 60, 120] {
+                let mut terminal =
+                    ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+                terminal
+                    .draw(|frame| draw(frame, &Dashboard { state: &state }))
+                    .unwrap();
+                let text = terminal
+                    .backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>();
+                assert!(text.contains(expected), "{width} columns: {text}");
+                for detail in details.into_iter().chain(["disk"]) {
+                    assert!(
+                        text.contains(detail),
+                        "{width} columns missing {detail}: {text}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn overview_header_stays_minimal() {
         let detail = header_detail_text(6, 1_000);
         assert_eq!(
@@ -1222,7 +1347,7 @@ mod tests {
     #[test]
     fn available_card_layout_spends_the_full_height_budget() {
         let layout = card_content_layout(22, 1, 0);
-        let used_rows = 6
+        let used_rows = 7
             + layout.cpu_graph_rows
             + layout.ram_graph_rows
             + layout.net_graph_rows
@@ -1236,7 +1361,7 @@ mod tests {
     #[test]
     fn multi_disk_card_preserves_mount_rows_before_graph_height() {
         let layout = card_content_layout(22, 8, 0);
-        let used_rows = 6
+        let used_rows = 7
             + layout.cpu_graph_rows
             + layout.ram_graph_rows
             + layout.net_graph_rows

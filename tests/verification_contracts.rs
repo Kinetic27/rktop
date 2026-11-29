@@ -1138,6 +1138,49 @@ host = "storage"
 }
 
 #[test]
+fn update_cli_advertises_command_and_rejects_unrelated_arguments() {
+    let help = Command::new(env!("CARGO_BIN_EXE_rktop"))
+        .arg("--help")
+        .output()
+        .expect("failed to run CLI help");
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("rktop update"));
+    assert!(help.contains("sudo rktop update"));
+
+    for arguments in [
+        vec!["update", "--mock"],
+        vec!["--live", "update"],
+        vec!["update", "--snapshot"],
+        vec!["--once", "update"],
+        vec!["update", "--config", "missing-update-config.toml"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rktop"))
+            .args(&arguments)
+            .output()
+            .expect("failed to run update argument validation");
+        assert!(!output.status.success(), "accepted {arguments:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains("update does not accept dashboard or configuration options"),
+            "{arguments:?}: {stderr}"
+        );
+    }
+    for arguments in [["update", "init"], ["doctor", "update"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rktop"))
+            .args(arguments)
+            .output()
+            .expect("failed to run conflicting commands");
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("only one command can be used at a time")
+        );
+    }
+}
+
+#[test]
 fn truenas_scaffold_is_json_rpc_websocket_read_only_and_not_deprecated_rest() {
     let truenas = TRUENAS_RS.to_ascii_lowercase();
     assert!(

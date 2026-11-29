@@ -31,8 +31,8 @@ The dashboard supports terminals as small as 40 columns × 24 rows. Narrow scree
 ### Debian / Ubuntu (recommended)
 
 ```bash
-wget https://github.com/Kinetic27/rktop/releases/download/v0.1.9/rktop_0.1.9_amd64.deb
-sudo apt install ./rktop_0.1.9_amd64.deb
+wget https://github.com/Kinetic27/rktop/releases/download/v0.1.10/rktop_0.1.10_amd64.deb
+sudo apt install ./rktop_0.1.10_amd64.deb
 rktop config
 rktop doctor
 rktop
@@ -43,7 +43,7 @@ rktop
 Use this when you want `rktop` and `config.toml` to stay in one extracted folder.
 
 ```bash
-RKTOP_VERSION=v0.1.9
+RKTOP_VERSION=v0.1.10
 wget "https://github.com/Kinetic27/rktop/releases/download/${RKTOP_VERSION}/rktop_${RKTOP_VERSION#v}_linux_x86_64.tar.gz"
 tar -xzf "rktop_${RKTOP_VERSION#v}_linux_x86_64.tar.gz"
 cd rktop
@@ -57,7 +57,7 @@ cd rktop
 Experimental: run `rktop` on macOS to monitor Linux SSH hosts. Local macOS metrics are not implemented yet.
 
 ```bash
-RKTOP_VERSION=v0.1.9
+RKTOP_VERSION=v0.1.10
 wget "https://github.com/Kinetic27/rktop/releases/download/${RKTOP_VERSION}/rktop_${RKTOP_VERSION#v}_macos_x86_64.tar.gz"
 tar -xzf "rktop_${RKTOP_VERSION#v}_macos_x86_64.tar.gz"
 cd rktop
@@ -71,7 +71,7 @@ cd rktop
 Portable zip:
 
 ```powershell
-$Version = "v0.1.9"
+$Version = "v0.1.10"
 Invoke-WebRequest "https://github.com/Kinetic27/rktop/releases/download/$Version/rktop_${Version}_windows_x86_64.zip" -OutFile rktop.zip
 Expand-Archive .\rktop.zip -DestinationPath . -Force
 cd .\rktop
@@ -99,6 +99,24 @@ scripts/install.sh
 ```
 
 Source install stays inside the clone under `./.rktop/`.
+
+## Update
+
+```bash
+rktop update
+```
+
+The command checks the latest stable GitHub release, verifies the download's SHA-256 digest, and installs it only when its version is newer. It never downgrades. Linux, macOS, and Windows x86_64 release packages are supported.
+
+Portable and source-installed copies replace only the running executable, including the target behind a symlink or portable launcher. Configuration files and launchers are preserved; neither your Git checkout nor other installed copies are updated. Windows replacement uses a platform-aware updater rather than overwriting a locked executable.
+
+For a Debian package or a protected system installation, run:
+
+```bash
+sudo rktop update
+```
+
+Debian package ownership is detected for the running executable, and `rktop` packages are updated with `dpkg` so package metadata stays consistent. Executables owned by another Debian package are refused rather than overwritten. The command does not silently elevate privileges. Missing assets, checksum failures, download errors, and installation failures report an error rather than success. Restart any already-running dashboards after an update. The update command does not load or require a monitoring configuration.
 
 ## Configuration
 
@@ -215,6 +233,7 @@ rktop config [--config PATH]
 rktop setup [--config PATH]
 rktop edit [--config PATH]
 rktop doctor [--config PATH]
+rktop update
 ```
 
 Legacy compatibility wrappers are still packaged: `stm`, `stm-live`, `stm-mock`, and `stm-snapshot`.
@@ -235,7 +254,7 @@ Build a local Debian package:
 
 ```bash
 scripts/build-deb.sh
-sudo apt install ./dist/rktop_0.1.9_amd64.deb
+sudo apt install ./dist/rktop_0.1.10_amd64.deb
 ```
 
 Development uses a lightweight Git Flow style. `main` is stable/release-ready. `develop` collects the next batch of changes before release merge-back to `main`, and work happens on topic branches. See [`docs/branching.md`](docs/branching.md).

@@ -26,13 +26,15 @@ It runs locally, collects read-only metrics over SSH, and renders CPU, memory, n
 
 The dashboard supports terminals as small as 40 columns × 24 rows. Narrow screens use a single host column and shorter disk bars and mount labels.
 
+CPU, RAM, and GPU utilization graphs use a fixed 0–100% scale so heights are comparable across hosts and over time. The network graph shows combined RX+TX bytes per second on a linear, automatically scaled axis starting at zero; `RX+TX max` labels its upper bound (at least 1 B/s). Network history contains only measured rates, and the first counter sample displays `sampling` until a rate is available.
+
 ## Install
 
 ### Debian / Ubuntu (recommended)
 
 ```bash
-wget https://github.com/Kinetic27/rktop/releases/download/v0.1.10/rktop_0.1.10_amd64.deb
-sudo apt install ./rktop_0.1.10_amd64.deb
+wget https://github.com/Kinetic27/rktop/releases/download/v0.1.11/rktop_0.1.11_amd64.deb
+sudo apt install ./rktop_0.1.11_amd64.deb
 rktop config
 rktop doctor
 rktop
@@ -43,7 +45,7 @@ rktop
 Use this when you want `rktop` and `config.toml` to stay in one extracted folder.
 
 ```bash
-RKTOP_VERSION=v0.1.10
+RKTOP_VERSION=v0.1.11
 wget "https://github.com/Kinetic27/rktop/releases/download/${RKTOP_VERSION}/rktop_${RKTOP_VERSION#v}_linux_x86_64.tar.gz"
 tar -xzf "rktop_${RKTOP_VERSION#v}_linux_x86_64.tar.gz"
 cd rktop
@@ -57,7 +59,7 @@ cd rktop
 Experimental: run `rktop` on macOS to monitor Linux SSH hosts. Local macOS metrics are not implemented yet.
 
 ```bash
-RKTOP_VERSION=v0.1.10
+RKTOP_VERSION=v0.1.11
 wget "https://github.com/Kinetic27/rktop/releases/download/${RKTOP_VERSION}/rktop_${RKTOP_VERSION#v}_macos_x86_64.tar.gz"
 tar -xzf "rktop_${RKTOP_VERSION#v}_macos_x86_64.tar.gz"
 cd rktop
@@ -71,7 +73,7 @@ cd rktop
 Portable zip:
 
 ```powershell
-$Version = "v0.1.10"
+$Version = "v0.1.11"
 Invoke-WebRequest "https://github.com/Kinetic27/rktop/releases/download/$Version/rktop_${Version}_windows_x86_64.zip" -OutFile rktop.zip
 Expand-Archive .\rktop.zip -DestinationPath . -Force
 cd .\rktop
@@ -254,7 +256,7 @@ Build a local Debian package:
 
 ```bash
 scripts/build-deb.sh
-sudo apt install ./dist/rktop_0.1.10_amd64.deb
+sudo apt install ./dist/rktop_0.1.11_amd64.deb
 ```
 
 Development uses a lightweight Git Flow style. `main` is stable/release-ready. `develop` collects the next batch of changes before release merge-back to `main`, and work happens on topic branches. See [`docs/branching.md`](docs/branching.md).

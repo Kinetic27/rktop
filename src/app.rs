@@ -51,6 +51,7 @@ pub enum CommandMode {
     ConfigManager,
     Edit,
     Doctor,
+    Update,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +77,7 @@ impl Cli {
         let mut init_force = false;
         let mut init_print = false;
         let mut command_seen = false;
+        let mut dashboard_options_used = false;
 
         let mut args = args.into_iter().map(Into::into).peekable();
         while let Some(arg) = args.next() {
@@ -111,10 +113,29 @@ impl Cli {
                     command_seen = true;
                     command = CommandMode::Doctor;
                 }
-                "--mock" => mode = Mode::Mock,
-                "--live" => mode = Mode::Live,
-                "--snapshot" => snapshot = true,
-                "--once" => once = true,
+                "update" => {
+                    if command_seen {
+                        bail!("only one command can be used at a time");
+                    }
+                    command_seen = true;
+                    command = CommandMode::Update;
+                }
+                "--mock" => {
+                    mode = Mode::Mock;
+                    dashboard_options_used = true;
+                }
+                "--live" => {
+                    mode = Mode::Live;
+                    dashboard_options_used = true;
+                }
+                "--snapshot" => {
+                    snapshot = true;
+                    dashboard_options_used = true;
+                }
+                "--once" => {
+                    once = true;
+                    dashboard_options_used = true;
+                }
                 "--config" => {
                     let path = args
                         .next()
@@ -133,6 +154,11 @@ impl Cli {
 
         if !matches!(command, CommandMode::Init { .. }) && (init_force || init_print) {
             bail!("--force/--print are only valid with `init`");
+        }
+        if matches!(command, CommandMode::Update)
+            && (dashboard_options_used || config_path.is_some())
+        {
+            bail!("update does not accept dashboard or configuration options");
         }
         if let CommandMode::Init { .. } = command {
             command = CommandMode::Init {
@@ -153,7 +179,7 @@ impl Cli {
 
 fn print_help() {
     println!(
-        "rktop\n\nUSAGE:\n  rktop [--mock|--live] [--snapshot] [--once] [--config PATH]\n  rktop init [--config PATH] [--force|--print]\n  rktop setup [--config PATH]   # full-screen config manager\n  rktop config [--config PATH]\n  rktop edit [--config PATH]    # raw $EDITOR fallback\n  rktop doctor [--config PATH]\n\nDefaults to the live TUI, like htop/btop.\nConfig lookup: --config, $RKTOP_CONFIG, ./config.toml beside the executable, ~/.config/rktop/config.toml, /etc/rktop/config.toml\n\nFIRST RUN:\n  rktop config    # create config and open the full-screen setup manager\n  rktop doctor\n  rktop\n\nCONFIG:\n  rktop config  open the full-screen Ratatui config manager\n  rktop setup   alias for config\n  rktop init    create an empty user config without opening the TUI\n  rktop edit    open raw config in $VISUAL/$EDITOR\n  rktop doctor  validate config and SSH key auth\n\nKEYS:\n  +/- or =  adjust refresh by 100ms\n  q / ctrl-c / esc exits"
+        "rktop\n\nUSAGE:\n  rktop [--mock|--live] [--snapshot] [--once] [--config PATH]\n  rktop init [--config PATH] [--force|--print]\n  rktop setup [--config PATH]   # full-screen config manager\n  rktop config [--config PATH]\n  rktop edit [--config PATH]    # raw $EDITOR fallback\n  rktop doctor [--config PATH]\n  rktop update                 # install the latest stable release\n\nDefaults to the live TUI, like htop/btop.\nConfig lookup: --config, $RKTOP_CONFIG, ./config.toml beside the executable, ~/.config/rktop/config.toml, /etc/rktop/config.toml\n\nFIRST RUN:\n  rktop config    # create config and open the full-screen setup manager\n  rktop doctor\n  rktop\n\nCONFIG:\n  rktop config  open the full-screen Ratatui config manager\n  rktop setup   alias for config\n  rktop init    create an empty user config without opening the TUI\n  rktop edit    open raw config in $VISUAL/$EDITOR\n  rktop doctor  validate config and SSH key auth\n\nUPDATE:\n  rktop update  verify and install the latest stable GitHub release\n  sudo rktop update  update a Debian package or protected installation\n  Existing configuration is preserved. Restart running dashboards after updating.\n\nKEYS:\n  +/- or =  adjust refresh by 100ms\n  q / ctrl-c / esc exits"
     );
 }
 
@@ -349,6 +375,7 @@ pub fn run(cli: Cli) -> Result<()> {
         CommandMode::ConfigManager => run_config_manager(cli.config_path.as_deref()),
         CommandMode::Edit => edit_config(cli.config_path.as_deref()),
         CommandMode::Doctor => doctor(cli.config_path.as_deref()),
+        CommandMode::Update => crate::update::run(),
     }
 }
 
